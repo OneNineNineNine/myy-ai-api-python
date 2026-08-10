@@ -1,0 +1,72 @@
+# 编译输出 / 依赖目录
+node_modules/
+venv/
+env/
+__pycache__/
+*.pyc
+target/
+*.class
+vendor/
+dist/
+build/
+out/
+*.o
+*.exe
+*.dll
+*.so
+*.txt
+*.http
+
+# 环境变量与敏感信息（重点！）
+.env
+.env.local
+.env.*.local
+*.pem
+*.key
+*.crt
+
+# 日志与缓存
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.cache/
+.eslintcache
+.pnpm-debug.log*
+coverage/
+.nyc_output/
+
+# 操作系统垃圾文件
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# IDE 个人配置（保留团队共享的部分，这里忽略个人工作区）
+.vscode/
+.idea/workspace.xml
+.idea/tasks.xml
+*.iml
+.sublime-project
+.sublime-workspace
+
+# 临时文件
+*.tmp
+*.temp
+*.swp
+*.swo
+*~
+
+# 上传文件 / 大文件（如果需要可移除）
+uploads/
+media/
+*.zip
+*.tar.gz
+*.7z
+
+# 项目特定（示例，按需保留）
+# 如果是前端项目，可以加上：
+# .env.production
+# .vite/
+# 如果是后端项目，可以加上：
+*.db
+*.sqlite3
