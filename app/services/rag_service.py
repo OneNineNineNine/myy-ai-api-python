@@ -99,6 +99,11 @@ def retrieve_relevant_chunks(query: str, top_k: int = 3) -> List[Dict]:
 
 def clear_knowledge_base():
     global vector_store
+    try:
+        vector_store.delete_collection()
+    except Exception as e:
+        print(f"删除集合时出错（可忽略）: {e}")
+    # 重新创建，确保可用
     vector_store = Chroma(
         embedding_function=embedding_model,
         collection_name="my_knowledge_base",
