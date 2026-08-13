@@ -12,7 +12,7 @@ from app.services.rag_service import retrieve_relevant_chunks
 load_dotenv()
 
 llm = ChatOpenAI(
-    model="qwen-max",
+    model="deepseek-v4-pro",
     base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
     api_key=os.getenv("DEEPSEEK_API_KEY"),
     streaming=True,
