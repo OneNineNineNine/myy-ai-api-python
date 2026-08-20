@@ -1,11 +1,13 @@
+from __future__ import annotations
+
 import os
-from openai import OpenAI
+
 from dotenv import load_dotenv
+from openai import OpenAI
 
 load_dotenv()
 
-# 初始化 OpenAI 客户端（全局单例）
 client = OpenAI(
     base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
-    api_key=os.getenv("DEEPSEEK_API_KEY"),
+    api_key=os.getenv("DEEPSEEK_API_KEY") or "",
 )

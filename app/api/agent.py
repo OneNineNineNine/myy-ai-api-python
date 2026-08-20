@@ -9,7 +9,7 @@ router = APIRouter()
 @router.post("/api/agent/stream")
 async def agent_stream(request: AgentRequest):
     # 从请求中获取 session_id，如果没有提供，则使用默认值
-    session_id = getattr(request, "session_id", "default")
+    session_id = request.session_id or "default"
     return StreamingResponse(
         chat_stream(request.message, session_id),
         media_type="text/event-stream"

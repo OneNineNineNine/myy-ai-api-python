@@ -1,6 +1,7 @@
 # 编译输出 / 依赖目录
 node_modules/
 venv/
+.venv/
 env/
 __pycache__/
 *.pyc
@@ -70,3 +71,4 @@ media/
 # 如果是后端项目，可以加上：
 *.db
 *.sqlite3
+chroma_db/

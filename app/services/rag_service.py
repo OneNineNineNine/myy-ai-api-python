@@ -1,10 +1,16 @@
+from __future__ import annotations
+
 import os
 import uuid
-from typing import List, Dict
-from langchain_text_splitters import RecursiveCharacterTextSplitter
-from langchain_chroma import Chroma
-from openai import OpenAI
+from typing import Any, Optional
+
 from dotenv import load_dotenv
+from langchain_chroma import Chroma
+from langchain_core.embeddings import Embeddings
+from langchain_text_splitters import RecursiveCharacterTextSplitter
+from openai import OpenAI
+
+from app.services.cache_service import response_cache
 
 load_dotenv()
 
@@ -14,97 +20,167 @@ TEXT_SPLITTER = RecursiveCharacterTextSplitter(
     length_function=len,
 )
 
+COLLECTION_NAME = "my_knowledge_base"
+EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "text-embedding-v2")
+# Chroma 默认 L2 距离：越小越相似。超过该值视为不相关，不注入 prompt。
+RAG_MAX_DISTANCE = float(os.getenv("RAG_MAX_DISTANCE", "1.2"))
+RAG_TOP_K = int(os.getenv("RAG_TOP_K", "3"))
+EMBED_BATCH_SIZE = 25
 
-class BailianEmbeddings:
-    def __init__(self):
+_BASE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+PERSIST_DIR = os.path.join(_BASE_DIR, "chroma_db")
+
+ChunkDict = dict[str, Any]
+
+
+class BailianEmbeddings(Embeddings):
+    def __init__(self) -> None:
+        super().__init__()
         self.client = OpenAI(
             base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
             api_key=os.getenv("DEEPSEEK_API_KEY"),
             timeout=30,
         )
-        self.model = "text-embedding-v1"  # 或 text-embedding-v2
+        self.model = EMBEDDING_MODEL
 
-    def embed_documents(self, texts: List[str]) -> List[List[float]]:
-        # 清洗
-        clean_texts = []
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        prepared: list[str] = []
         for t in texts:
-            if isinstance(t, str):
-                t_str = t.strip()
-            else:
-                t_str = str(t).strip()
-            if t_str:
-                clean_texts.append(t_str)
-        if not clean_texts:
-            return []
+            text = t.strip() if isinstance(t, str) else str(t).strip()
+            prepared.append(text or " ")
 
-        # 分批处理（每次最多 25 条）
-        batch_size = 25
-        all_embeddings = []
-        for i in range(0, len(clean_texts), batch_size):
-            batch = clean_texts[i:i+batch_size]
+        all_embeddings: list[list[float]] = []
+        for i in range(0, len(prepared), EMBED_BATCH_SIZE):
+            batch = prepared[i:i + EMBED_BATCH_SIZE]
             response = self.client.embeddings.create(
                 model=self.model,
-                input=batch
+                input=batch,
             )
             all_embeddings.extend([item.embedding for item in response.data])
         return all_embeddings
 
-    def embed_query(self, text: str) -> List[float]:
-        return self.embed_documents([text])[0]
+    def embed_query(self, text: str) -> list[float]:
+        query = (text or "").strip() or " "
+        return self.embed_documents([query])[0]
 
 
 embedding_model = BailianEmbeddings()
-
-vector_store = Chroma(
-    embedding_function=embedding_model,
-    collection_name="my_knowledge_base",
-)
+vector_store: Optional[Chroma] = None
 
 
-def add_documents_to_kb(documents: List[str], metadatas: List[Dict] = None) -> str:
-    clean_docs = []
+def _create_vector_store() -> Chroma:
+    os.makedirs(PERSIST_DIR, exist_ok=True)
+    return Chroma(
+        embedding_function=embedding_model,
+        collection_name=COLLECTION_NAME,
+        persist_directory=PERSIST_DIR,
+    )
+
+
+def get_vector_store() -> Chroma:
+    global vector_store
+    if vector_store is None:
+        vector_store = _create_vector_store()
+    return vector_store
+
+
+vector_store = _create_vector_store()
+
+
+def add_documents_to_kb(
+    documents: list[str],
+    metadatas: Optional[list[dict[str, Any]]] = None,
+) -> str:
+    clean_docs: list[str] = []
     for doc in documents:
-        if isinstance(doc, str):
-            doc_str = doc.strip()
-        else:
-            doc_str = str(doc).strip()
+        doc_str = doc.strip() if isinstance(doc, str) else str(doc).strip()
         if doc_str:
             clean_docs.append(doc_str)
 
     if not clean_docs:
         return "no_content"
 
+    resolved_metadatas: list[dict[str, Any]]
     if metadatas is None:
-        metadatas = [{"source": f"doc_{i}"} for i in range(len(clean_docs))]
+        resolved_metadatas = [{"source": f"doc_{i}"} for i in range(len(clean_docs))]
+    elif len(metadatas) < len(clean_docs):
+        resolved_metadatas = list(metadatas) + [
+            {"source": f"doc_{i}"} for i in range(len(metadatas), len(clean_docs))
+        ]
     else:
-        if len(metadatas) < len(clean_docs):
-            metadatas += [{"source": f"doc_{i}"}
-                          for i in range(len(metadatas), len(clean_docs))]
-        else:
-            metadatas = metadatas[:len(clean_docs)]
+        resolved_metadatas = metadatas[:len(clean_docs)]
 
     ids = [str(uuid.uuid4()) for _ in clean_docs]
-    vector_store.add_texts(
+    get_vector_store().add_texts(
         texts=clean_docs,
-        metadatas=metadatas,
-        ids=ids
+        metadatas=resolved_metadatas,
+        ids=ids,
     )
+    response_cache.clear()
     return "knowledge_base_updated"
 
 
-def retrieve_relevant_chunks(query: str, top_k: int = 3) -> List[Dict]:
-    results = vector_store.similarity_search_with_score(query, k=top_k)
-    return [{"text": doc.page_content, "metadata": doc.metadata, "score": score} for doc, score in results]
+def retrieve_relevant_chunks(
+    query: str,
+    top_k: int = RAG_TOP_K,
+    max_distance: float = RAG_MAX_DISTANCE,
+) -> list[ChunkDict]:
+    query = (query or "").strip()
+    if not query:
+        return []
 
+    cache_key = f"rag:{top_k}:{max_distance}:{query}"
+    cached = response_cache.get(cache_key)
+    if isinstance(cached, list):
+        return cached
 
-def clear_knowledge_base():
-    global vector_store
     try:
-        vector_store.delete_collection()
+        results = get_vector_store().similarity_search_with_score(query, k=top_k)
+    except Exception as e:
+        print(f"检索知识库失败: {e}")
+        return []
+
+    chunks: list[ChunkDict] = [
+        {"text": doc.page_content, "metadata": doc.metadata, "score": score}
+        for doc, score in results
+        if score is not None and float(score) <= max_distance
+    ]
+    response_cache.set(cache_key, chunks)
+    return chunks
+
+
+def list_knowledge_sources() -> list[dict[str, Any]]:
+    try:
+        data = get_vector_store().get()
+    except Exception:
+        return []
+
+    metadatas = data.get("metadatas") or []
+    doc_count: dict[str, int] = {}
+    for meta in metadatas:
+        if not isinstance(meta, dict):
+            continue
+        source = str(meta.get("source", "未知文件"))
+        doc_count[source] = doc_count.get(source, 0) + 1
+    return [{"filename": k, "chunks": v} for k, v in doc_count.items()]
+
+
+def delete_document_by_source(filename: str) -> int:
+    store = get_vector_store()
+    data = store.get(where={"source": filename})
+    ids = data.get("ids") or []
+    if ids:
+        store.delete(ids=ids)
+        response_cache.clear()
+    return len(ids)
+
+
+def clear_knowledge_base() -> None:
+    global vector_store
+    store = get_vector_store()
+    try:
+        store.delete_collection()
     except Exception as e:
         print(f"删除集合时出错（可忽略）: {e}")
-    # 重新创建，确保可用
-    vector_store = Chroma(
-        embedding_function=embedding_model,
-        collection_name="my_knowledge_base",
-    )
+    vector_store = _create_vector_store()
+    response_cache.clear()

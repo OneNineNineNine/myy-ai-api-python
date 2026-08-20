@@ -1,0 +1,12 @@
+{
+  "include": ["app"],
+  "extraPaths": [
+    ".",
+    ".venv/Lib/site-packages"
+  ],
+  "venvPath": ".",
+  "venv": ".venv",
+  "pythonVersion": "3.14",
+  "pythonPlatform": "Windows",
+  "typeCheckingMode": "basic"
+}
