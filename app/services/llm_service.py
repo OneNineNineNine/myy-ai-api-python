@@ -12,9 +12,13 @@ from typing import Any
 
 from dotenv import load_dotenv
 from langchain.agents import create_agent
+from langchain.agents.middleware.types import InputAgentState
 from langchain.tools import tool
+from langchain_core.messages import HumanMessage
+from langchain_core.runnables import RunnableConfig
 from langchain_openai import ChatOpenAI
 from langgraph.checkpoint.memory import MemorySaver
+from pydantic import SecretStr
 
 from app.services.rag_service import retrieve_relevant_chunks
 
@@ -23,7 +27,7 @@ load_dotenv()
 llm = ChatOpenAI(
     model="deepseek-v4-pro",
     base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
-    api_key=os.getenv("DEEPSEEK_API_KEY") or "",
+    api_key=SecretStr(os.getenv("DEEPSEEK_API_KEY") or ""),
     streaming=True,
 )
 
@@ -102,6 +106,22 @@ agent = create_agent(
 )
 
 
+async def _retrieve_with_keepalive(query: str) -> AsyncIterator[str | list]:
+    """检索可能要打 embedding 接口，期间发 SSE 注释保活，避免手机浏览器/代理掐连接。"""
+    task = asyncio.create_task(asyncio.to_thread(retrieve_relevant_chunks, query))
+    try:
+        while not task.done():
+            done, _ = await asyncio.wait({task}, timeout=2.0)
+            if not done:
+                yield ": ping\n\n"
+        yield task.result()
+    except Exception as e:
+        print(f"检索知识库失败: {e}")
+        if not task.done():
+            task.cancel()
+        yield []
+
+
 async def chat_stream(user_message: str, session_id: str = "default") -> AsyncIterator[str]:
     """
     使用 LangChain 原生流式 + 事件驱动模式
@@ -109,9 +129,18 @@ async def chat_stream(user_message: str, session_id: str = "default") -> AsyncIt
     session_id:用于区分不同会话，同一用户保持相同ID可延续记忆
     """
     try:
-        config = {"configurable": {"thread_id": session_id}}
+        # 立刻写出首包，避免手机端在 RAG/模型就绪前把请求当成超时
+        yield ": connected\n\n"
 
-        retrieved_chunks = retrieve_relevant_chunks(user_message)
+        config: RunnableConfig = {"configurable": {"thread_id": session_id}}
+
+        retrieved_chunks: list = []
+        async for item in _retrieve_with_keepalive(user_message):
+            if isinstance(item, str):
+                yield item
+            else:
+                retrieved_chunks = item
+
         if retrieved_chunks:
             context = "\n\n".join(str(chunk["text"]) for chunk in retrieved_chunks)
             final_question = f"""请基于以下参考资料回答问题。如果参考资料中没有相关信息，请直接根据你的能力回答，不要编造资料内容。
@@ -124,14 +153,26 @@ async def chat_stream(user_message: str, session_id: str = "default") -> AsyncIt
         else:
             final_question = user_message
 
-        messages = [{"role": "user", "content": final_question}]
+        agent_input: InputAgentState = {
+            "messages": [HumanMessage(content=final_question)]
+        }
         accumulated_answer = ""
 
-        async for event in agent.astream_events(
-            {"messages": messages},
+        event_iter = agent.astream_events(
+            agent_input,
             version="v2",
-            config=config
-        ):
+            config=config,
+        ).__aiter__()
+
+        while True:
+            try:
+                event = await asyncio.wait_for(anext(event_iter), timeout=2.0)
+            except TimeoutError:
+                yield ": ping\n\n"
+                continue
+            except StopAsyncIteration:
+                break
+
             event_type = event.get("event")
 
             if event_type == "on_chat_model_stream":
