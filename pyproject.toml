@@ -17,6 +17,8 @@ dependencies = [
     "pandas",
     "openpyxl",
     "pdfplumber",
+    "httpx",
+    "ddgs",
 ]
 
 [build-system]

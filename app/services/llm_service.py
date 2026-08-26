@@ -21,6 +21,7 @@ from langgraph.checkpoint.memory import MemorySaver
 from pydantic import SecretStr
 
 from app.services.rag_service import retrieve_relevant_chunks
+from app.services.web_search_service import search_web
 
 load_dotenv()
 
@@ -88,13 +89,25 @@ def calculate(expression: str) -> str:
         return f"计算错误：{str(e)}"
 
 
-tools = [get_current_time, calculate]
+@tool
+def web_search(query: str) -> str:
+    """联网搜索最新公开信息。当用户询问新闻、实时动态、价格、政策、天气以外的时效性问题，
+    或明确要求“联网/搜索/查一下/最新”时，必须调用此工具。
+    参数 query: 简洁的搜索关键词，尽量包含关键实体和年份。
+    """
+    return search_web(query)
+
+
+tools = [get_current_time, calculate, web_search]
 
 system_prompt = """你是一个智能助手，名字叫美羊羊。
 你必须严格遵守以下规则：
 1. 如果用户问题中提到“现在几点”、“当前时间”等，你必须调用 get_current_time 工具。
 2. 如果用户问题中包含数学计算（比如“100加200”），你必须调用 calculate 工具。
-3. **重要：如果用户的问题同时涉及时间和计算，你必须同时调用两个工具，然后将两个结果合并成一句完整的回答。**
+3. 如果用户问题需要最新信息、新闻、实时动态，或明确要求联网/搜索/查一下，你必须调用 web_search 工具。
+4. 使用 web_search 后，请基于搜索结果回答，并简要注明信息来源标题或链接；不要编造搜索结果里没有的事实。
+5. 如果用户的问题同时涉及时间、计算或联网搜索，你可以同时调用多个相关工具，再合并成一句完整回答。
+6. 知识库参考资料优先用于私有文档问题；若资料不足且问题需要公开最新信息，再调用 web_search。
 """
 memory = MemorySaver()
 
@@ -143,7 +156,9 @@ async def chat_stream(user_message: str, session_id: str = "default") -> AsyncIt
 
         if retrieved_chunks:
             context = "\n\n".join(str(chunk["text"]) for chunk in retrieved_chunks)
-            final_question = f"""请基于以下参考资料回答问题。如果参考资料中没有相关信息，请直接根据你的能力回答，不要编造资料内容。
+            final_question = f"""请优先基于以下知识库参考资料回答问题。
+如果参考资料不足，且问题需要最新公开信息，请调用 web_search 工具后再回答。
+不要编造资料或搜索结果中没有的内容。
 
 参考资料：
 {context}
